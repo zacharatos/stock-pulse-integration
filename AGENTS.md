@@ -78,16 +78,20 @@ Two things that only showed up there, and why the code looks the way it does:
 
 ## The next version (planned)
 
-Decided with Timos on 2026-11-25 from the open [GitHub issues](https://github.com/zacharatos/stock-pulse-integration/issues). When he says "let's do the next version", this is the list, in this order. It is not a licence to start on your own: wait until he asks.
+Decided with Timos from the open [GitHub issues](https://github.com/zacharatos/stock-pulse-integration/issues). When he says "let's do the next version", this is the list, in this order. It is not a licence to start on your own: wait until he asks.
 
 - **The issue is the spec; this section is the order and the decisions taken since.** Read each issue (`gh issue view <n>` or the web page) before you start, including its comments.
 - **One item at a time**, each with its own hand-off, so he can test it in his Home Assistant before the next one.
-- **Name the issue** in your hand-off and in the docs commit text he may ask you to suggest (`Closes #17`). Don't close issues or comment on them (Rule 1); Timos closes them after the release.
+- **Name the issue** in your hand-off and in the docs commit text he may ask you to suggest (`Refs #12`). Don't close issues or comment on them (Rule 1); Timos closes them after the release.
 - **Keep this section true.** When an item is done, remove it here in the same hand-off; when the list is empty, ask Timos what comes next.
 
-Expected release: **v1.7.0** (minor; latest tag on 2026-11-25: `v1.6.0`). Derive it from the remote tag as usual (**Versions** above). Already done in the working tree (2026-11-29), waiting for the real-house test: an amount per barcode ([#17](https://github.com/zacharatos/stock-pulse-integration/issues/17)), the short restock sheet for a scanned pack you already have (asked for by Timos on 2026-11-29), a frozen-on date ([#8](https://github.com/zacharatos/stock-pulse-integration/issues/8), one date per item, decided 2026-11-29) and "Threw it away" ([#13](https://github.com/zacharatos/stock-pulse-integration/issues/13)); the working tree is at `1.7.0`. Nothing else is planned for this version. #17 was promised to its reporter: tell Timos when it's released so he can ping them.
+Expected release: **v1.8.0** (minor; latest tag on 2026-11-29: `v1.7.0`). Derive it from the remote tag as usual (**Versions** above). Decided with Timos on 2026-11-29, after v1.7.0 was released.
 
-Only if Timos adds them: several shopping lists by category ([#10](https://github.com/zacharatos/stock-pulse-integration/issues/10)), undo of the last change ([#12](https://github.com/zacharatos/stock-pulse-integration/issues/12)). Not in this version: the AI label and receipt scanning ([#3](https://github.com/zacharatos/stock-pulse-integration/issues/3), [#4](https://github.com/zacharatos/stock-pulse-integration/issues/4)); they come after #17, because both need each barcode's amount.
+1. **Undo the last quantity change ([#12](https://github.com/zacharatos/stock-pulse-integration/issues/12)).** A toast with **Undo** after +/-, Bought, a scan and "Threw it away" (#13 shipped without it). Card first; the integration only if a change can't be undone through the existing services.
+2. **Diagnostics download ([#15](https://github.com/zacharatos/stock-pulse-integration/issues/15)).** HA's standard `diagnostics.py`: the options and a summary of the store (counts, field coverage), with names and notes redacted.
+3. **Import and export the inventory as CSV ([#14](https://github.com/zacharatos/stock-pulse-integration/issues/14)).** Export first; import only with a preview and never deleting what isn't in the file. Ask Timos about the columns before you start.
+
+Only if Timos adds them: several shopping lists by category ([#10](https://github.com/zacharatos/stock-pulse-integration/issues/10)), grouping the list by shop ([#9](https://github.com/zacharatos/stock-pulse-integration/issues/9)). Not in this version: the AI label and receipt scanning ([#3](https://github.com/zacharatos/stock-pulse-integration/issues/3), [#4](https://github.com/zacharatos/stock-pulse-integration/issues/4)). They waited for an amount per barcode, which shipped in v1.7.0, so they are unblocked, but each is big enough for a version of its own.
 
 ## Where it can evolve
 
