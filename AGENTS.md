@@ -76,6 +76,23 @@ Two things that only showed up there, and why the code looks the way it does:
 - **Config keys and item fields are public API.** Don't rename or remove one without the maintainer's say-so.
 - **Dependencies:** lit for the card, nothing for the integration. Ask before adding any.
 
+## The next version (planned)
+
+Decided with Timos on 2026-11-25 from the open [GitHub issues](https://github.com/zacharatos/stock-pulse-integration/issues). When he says "let's do the next version", this is the list, in this order. It is not a licence to start on your own: wait until he asks.
+
+- **The issue is the spec; this section is the order and the decisions taken since.** Read each issue (`gh issue view <n>` or the web page) before you start, including its comments.
+- **One item at a time**, each with its own hand-off, so he can test it in his Home Assistant before the next one.
+- **Name the issue** in your hand-off and in the docs commit text he may ask you to suggest (`Closes #17`). Don't close issues or comment on them (Rule 1); Timos closes them after the release.
+- **Keep this section true.** When an item is done, remove it here in the same hand-off; when the list is empty, ask Timos what comes next.
+
+Expected release: **v1.7.0** (minor; latest tag on 2026-11-25: `v1.6.0`). Derive it from the remote tag as usual (**Versions** above).
+
+1. **An amount per barcode ([#17](https://github.com/zacharatos/stock-pulse-integration/issues/17)).** The same item comes in different pack sizes (a 200 g and a 500 g can of beans), so a barcode can carry its own `amount`, and scanning it adds that amount (a scan counts as bought since v1.6.0). Keep it backwards compatible: stored items and the actions keep accepting barcodes as plain strings (no amount: today's behaviour), the single `barcode` action field stays, and stored data is migrated by a storage version bump, never rewritten by hand. In the card, the add and edit sheets show the amount next to each barcode. **Ask Timos before** changing the shape of anything public that returns barcodes (WebSocket replies, events, sensor attributes): if automations could break, it is a major change. Promised to the reporter for the next release; they say it is what keeps them from using Stock Pulse. Tell Timos when it is ready so he can ping them.
+2. **Frozen-on date ([#8](https://github.com/zacharatos/stock-pulse-integration/issues/8)),** per batch where batches are on (decision `0003-batches.md` in the home base), with a calm "frozen 3 months ago" hint.
+3. **"Threw it away" ([#13](https://github.com/zacharatos/stock-pulse-integration/issues/13))** in the sheet of an expired item; with batches on, it removes only the expired batch.
+
+Only if Timos adds them: several shopping lists by category ([#10](https://github.com/zacharatos/stock-pulse-integration/issues/10)), undo of the last change ([#12](https://github.com/zacharatos/stock-pulse-integration/issues/12)). Not in this version: the AI label and receipt scanning ([#3](https://github.com/zacharatos/stock-pulse-integration/issues/3), [#4](https://github.com/zacharatos/stock-pulse-integration/issues/4)); they come after #17, because both need each barcode's amount.
+
 ## Where it can evolve
 
 Options, not a to-do list; ask before starting one and keep it behind config.
