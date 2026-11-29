@@ -206,6 +206,10 @@
           "name": "Barcodes",
           "description": "All barcodes of the item; replaces the list."
         },
+        "barcode_amounts": {
+          "name": "Barcode amounts",
+          "description": "How much one pack with each barcode adds, in the item's unit (for example a 200 g can and a 500 g can of the same beans). A barcode given here joins the item's barcodes."
+        },
         "opened_on": {
           "name": "Opened on",
           "description": "When the pack in use was opened. Cleared when the item runs out and is restocked."
@@ -213,6 +217,14 @@
         "days_after_opening": {
           "name": "Keeps after opening",
           "description": "How many days it keeps once open (“keeps 10 days in the fridge after opening”). With an opened-on date, expiry counts from whichever comes first."
+        },
+        "frozen_on": {
+          "name": "Frozen on",
+          "description": "The day it went into the freezer, for home-frozen food without a printed date."
+        },
+        "freezer_months": {
+          "name": "Keeps frozen",
+          "description": "How many months it keeps in the freezer. With a frozen-on date, expiry counts from whichever comes first."
         },
         "batches": {
           "name": "Batches",
@@ -284,6 +296,10 @@
           "name": "Barcodes",
           "description": "All barcodes of the item; replaces the list."
         },
+        "barcode_amounts": {
+          "name": "Barcode amounts",
+          "description": "How much one pack with each barcode adds, in the item's unit (for example a 200 g can and a 500 g can of the same beans). A barcode given here joins the item's barcodes."
+        },
         "opened_on": {
           "name": "Opened on",
           "description": "When the pack in use was opened. Cleared when the item runs out and is restocked."
@@ -291,6 +307,14 @@
         "days_after_opening": {
           "name": "Keeps after opening",
           "description": "How many days it keeps once open (“keeps 10 days in the fridge after opening”). With an opened-on date, expiry counts from whichever comes first."
+        },
+        "frozen_on": {
+          "name": "Frozen on",
+          "description": "The day it went into the freezer, for home-frozen food without a printed date."
+        },
+        "freezer_months": {
+          "name": "Keeps frozen",
+          "description": "How many months it keeps in the freezer. With a frozen-on date, expiry counts from whichever comes first."
         },
         "batches": {
           "name": "Batches",

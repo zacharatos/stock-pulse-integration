@@ -25,7 +25,10 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     ATTR_BARCODES,
+    ATTR_BARCODE_AMOUNTS,
     ATTR_BATCHES,
+    ATTR_EXPIRY,
+    ATTR_FROZEN_ON,
     ATTR_OPENED_ON,
     ATTR_QUANTITY,
     CONF_AUTO_ADD,
@@ -60,6 +63,7 @@ from .logic import (
     is_low,
     norm_name,
     parse_summary,
+    fit_barcode_amounts,
     put_batches,
     repair_batches,
     shopping_summary,
@@ -214,6 +218,9 @@ class StockPulseManager:
         if data.get(ATTR_BATCHES):
             # Batches decide the total and the earliest date, whatever quantity and expiry say.
             data = {**data, **batch_fields(data[ATTR_BATCHES])}
+        if data.get(ATTR_BARCODE_AMOUNTS):
+            codes, amounts = fit_barcode_amounts(data.get(ATTR_BARCODES), data[ATTR_BARCODE_AMOUNTS])
+            data = {**data, ATTR_BARCODES: codes, ATTR_BARCODE_AMOUNTS: amounts}
         item = self.inventory.create(data)
         self._claim_barcodes(item)
         await self._after_change(item, None)
@@ -226,6 +233,13 @@ class StockPulseManager:
         changes = stock_changes(before, changes)
         if len(changes.get(ATTR_BATCHES) or []) > MAX_BATCHES:
             raise vol.Invalid(f"at most {MAX_BATCHES} batches per item")
+        if ATTR_BARCODES in changes or ATTR_BARCODE_AMOUNTS in changes:
+            # Pack amounts follow the barcodes: a new one joins the list, a removed barcode takes its amount.
+            codes, amounts = fit_barcode_amounts(
+                changes.get(ATTR_BARCODES, item.get(ATTR_BARCODES)),
+                changes.get(ATTR_BARCODE_AMOUNTS, item.get(ATTR_BARCODE_AMOUNTS)),
+            )
+            changes = {**changes, ATTR_BARCODES: codes, ATTR_BARCODE_AMOUNTS: amounts}
         self.inventory.patch(item["id"], changes)
         if ATTR_BARCODES in changes:
             self._claim_barcodes(item)
@@ -241,6 +255,8 @@ class StockPulseManager:
             codes = other.get(ATTR_BARCODES) or []
             if other is not item and mine.intersection(codes):
                 other[ATTR_BARCODES] = [c for c in codes if c not in mine]
+                amounts = other.get(ATTR_BARCODE_AMOUNTS) or {}
+                other[ATTR_BARCODE_AMOUNTS] = {c: a for c, a in amounts.items() if c not in mine}
 
     async def async_lookup(self, barcode: str) -> dict[str, Any]:
         """What a scanned barcode is: an item we have, a product from the open databases, or nothing.
@@ -258,9 +274,18 @@ class StockPulseManager:
                 translation_key="not_a_barcode",
                 translation_placeholders={"barcode": str(barcode)},
             )
-        result: dict[str, Any] = {"barcode": code, "item_id": None, "product": None, "source": None, "error": None}
+        result: dict[str, Any] = {
+            "barcode": code,
+            "item_id": None,
+            # A known pack's own amount (issue #17), when one was set for this barcode.
+            "amount": None,
+            "product": None,
+            "source": None,
+            "error": None,
+        }
         if (item := self.inventory.find_barcode(code)) is not None:
             result["item_id"] = item["id"]
+            result["amount"] = (item.get(ATTR_BARCODE_AMOUNTS) or {}).get(code)
             return result
         try:
             found = await async_lookup_product(self.hass, code)
@@ -277,10 +302,16 @@ class StockPulseManager:
     async def async_adjust(self, ref: str, amount: float, expiry: str | None = None) -> dict[str, Any]:
         """Add to or take from the quantity. Added stock with a date joins the batch with that date, or starts one."""
         item = self.get(ref)
+        # Stock back from nothing: the old bag's frozen-on date went with it (the card sets the new one).
+        fresh = {ATTR_FROZEN_ON: None} if amount > 0 and float(item[ATTR_QUANTITY]) <= 0 and item.get(ATTR_FROZEN_ON) else {}
         if expiry and amount > 0:
-            return await self.async_update_item(item["id"], {ATTR_BATCHES: put_batches(batches_of(item), amount, expiry)})
+            return await self.async_update_item(item["id"], {ATTR_BATCHES: put_batches(batches_of(item), amount, expiry), **fresh})
         quantity = max(0.0, round(float(item[ATTR_QUANTITY]) + amount, 3))
-        return await self.async_update_item(item["id"], {ATTR_QUANTITY: quantity})
+        changes: dict[str, Any] = {ATTR_QUANTITY: quantity, **fresh}
+        if amount > 0 and float(item[ATTR_QUANTITY]) <= 0:
+            # Stock back from nothing, with no date: the old best-before went with the old packs (as in a restock).
+            changes[ATTR_EXPIRY] = None
+        return await self.async_update_item(item["id"], changes)
 
     async def async_remove_item(self, ref: str) -> None:
         item = self.get(ref)
@@ -521,6 +552,7 @@ class StockPulseManager:
             # The old batch is gone, so its best-before date is too, and the new packs are sealed.
             item["expiry"] = None
             item[ATTR_OPENED_ON] = None
+            item[ATTR_FROZEN_ON] = None
         quantity = round(float(item[ATTR_QUANTITY]) + amount, 3)
         # Bought stock joins the latest batch: a ticked-off entry carries no date.
         item.update(stock_changes(item, {ATTR_QUANTITY: quantity}) if item.get(ATTR_BATCHES) else {ATTR_QUANTITY: quantity})

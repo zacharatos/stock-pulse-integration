@@ -138,6 +138,19 @@ _CATEGORY_TAGS: tuple[tuple[str, str], ...] = (
 _SOURCE_CATEGORY = {"openbeautyfacts": "toiletries", "openproductsfacts": "household", "openpetfoodfacts": "pets"}
 
 
+def fit_barcode_amounts(barcodes: list[str] | None, amounts: dict[str, float] | None) -> tuple[list[str], dict[str, float]]:
+    """Barcodes and their pack amounts kept in step (issue #17).
+
+    A barcode given an amount is a barcode of the item, so it joins `barcodes` (at the end); an amount for a
+    barcode the item no longer has goes. `barcodes` keeps its order and stays the plain list it always was.
+    """
+    codes = list(barcodes or [])
+    for code in amounts or {}:
+        if code not in codes:
+            codes.append(code)
+    return codes, {code: amount for code, amount in (amounts or {}).items() if code in codes}
+
+
 def product_suggestion(product: dict[str, Any], source: str, language: str = "en") -> dict[str, Any] | None:
     """Item fields to prefill from an Open Food Facts product, or None when it has no usable name.
 
@@ -186,19 +199,39 @@ def _iso(value: str | None) -> date | None:
         return None
 
 
+def add_months(day: date, months: int) -> date:
+    """The same day `months` later; the last day of the month when that month is shorter (31 Jan + 1 = 28/29 Feb)."""
+    month = day.month - 1 + months
+    year, month = day.year + month // 12, month % 12 + 1
+    last = (date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)).day
+    return date(year, month, min(day.day, last))
+
+
+def frozen_until(item: dict[str, Any]) -> str | None:
+    """Home-frozen food (issue #8): frozen_on + the months it keeps in the freezer, when both are set."""
+    frozen = _iso(item.get("frozen_on"))
+    months = item.get("freezer_months")
+    return add_months(frozen, int(months)).isoformat() if frozen and months else None
+
+
 def effective_expiry(item: dict[str, Any]) -> tuple[str | None, bool]:
     """The date that counts, and whether it comes from opening the pack.
 
     An opened pack that keeps N days is good until opened_on + N, or its best-before date if that is
-    earlier: the turkey that keeps 10 days once open stops waiting for December.
+    earlier: the turkey that keeps 10 days once open stops waiting for December. Frozen food with a
+    freezer time is good until frozen_on + those months, if that is earlier still.
     """
     best_before = _iso(item.get("expiry"))
     opened = _iso(item.get("opened_on"))
     keeps = item.get("days_after_opening")
     by_opening = opened + timedelta(days=int(keeps)) if opened and keeps else None
-    if by_opening and (best_before is None or by_opening < best_before):
-        return by_opening.isoformat(), True
-    return (best_before.isoformat() if best_before else None), False
+    by_freezer = _iso(frozen_until(item))
+    result, from_opening = best_before, False
+    if by_opening and (result is None or by_opening < result):
+        result, from_opening = by_opening, True
+    if by_freezer and (result is None or by_freezer < result):
+        result, from_opening = by_freezer, False
+    return (result.isoformat() if result else None), from_opening
 
 
 def expiry_state(item: dict[str, Any], today: date, soon_days: int) -> str | None:

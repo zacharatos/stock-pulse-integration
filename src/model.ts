@@ -11,6 +11,10 @@ export interface ItemStatus {
   byOpening: boolean;
   /** Days since the pack was opened, or null when it isn't. */
   openedDays: number | null;
+  /** That date comes from the months it keeps in the freezer (issue #8). */
+  byFreezer: boolean;
+  /** Days since it was frozen, or null without a frozen-on date. */
+  frozenDays: number | null;
   expired: boolean;
   soon: boolean;
   onList: boolean;
@@ -37,10 +41,37 @@ export function addDays(iso: string, days: number): string {
 }
 
 /** The date that counts and why: the earlier of best-before and opened + days it keeps (as logic.py). */
-export function effectiveExpiry(item: Item): { date: string | null; byOpening: boolean } {
+export function effectiveExpiry(item: Item): { date: string | null; byOpening: boolean; byFreezer: boolean } {
   const byOpening = item.opened_on && item.days_after_opening ? addDays(item.opened_on, item.days_after_opening) : null;
-  if (byOpening && (!item.expiry || byOpening < item.expiry.slice(0, 10))) return { date: byOpening, byOpening: true };
-  return { date: item.expiry ? item.expiry.slice(0, 10) : null, byOpening: false };
+  const byFreezer = frozenUntil(item);
+  let date = item.expiry ? item.expiry.slice(0, 10) : null;
+  let from: "label" | "opening" | "freezer" = "label";
+  if (byOpening && (!date || byOpening < date)) [date, from] = [byOpening, "opening"];
+  if (byFreezer && (!date || byFreezer < date)) [date, from] = [byFreezer, "freezer"];
+  return { date, byOpening: from === "opening", byFreezer: from === "freezer" };
+}
+
+/** The same day some months later; the month's last day when it is shorter (as logic.py `add_months`). */
+export function addMonths(iso: string, months: number): string {
+  const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
+  const total = m - 1 + months;
+  const year = y + Math.floor(total / 12);
+  const month = (total % 12) + 1;
+  const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${year}-${pad(month)}-${pad(Math.min(d, last))}`;
+}
+
+/** Home-frozen food (issue #8): frozen_on + the months it keeps in the freezer, when both are set (as logic.py). */
+export function frozenUntil(item: Pick<Item, "frozen_on" | "freezer_months">): string | null {
+  return item.frozen_on && item.freezer_months ? addMonths(item.frozen_on, item.freezer_months) : null;
+}
+
+/** "Frozen 3 months ago": days up to two weeks, then weeks up to two months, then months. */
+export function frozenAge(days: number): { unit: "days" | "weeks" | "months"; n: number } {
+  if (days < 14) return { unit: "days", n: Math.max(0, days) };
+  if (days < 61) return { unit: "weeks", n: Math.floor(days / 7) };
+  return { unit: "months", n: Math.floor(days / 30.44) };
 }
 
 /** Units that measure an amount instead of counting packs (as logic.py). */
@@ -210,10 +241,51 @@ export function itemStatus(item: Item, today: string, soonDays: number): ItemSta
   const effective = effectiveExpiry(item);
   const days = effective.date ? daysBetween(today, effective.date) : null;
   const openedDays = item.opened_on && !out ? daysBetween(item.opened_on, today) : null;
+  const frozenDays = item.frozen_on && !out ? daysBetween(item.frozen_on, today) : null;
   // An empty item can't go off: the date belonged to the batch that is gone.
   const expired = !out && days != null && days < 0;
   const soon = !out && days != null && days >= 0 && days <= soonDays;
-  return { out, low, days, expired, soon, onList: !!item.shopping, byOpening: effective.byOpening, openedDays };
+  return {
+    out,
+    low,
+    days,
+    expired,
+    soon,
+    onList: !!item.shopping,
+    byOpening: effective.byOpening,
+    openedDays,
+    byFreezer: effective.byFreezer,
+    frozenDays,
+  };
+}
+
+/**
+ * "Threw it away" (issue #13): the changes that clear out what has gone off, and how much that was.
+ * A plain item goes to 0 with no best-before and no opened date. With batches, only the batches that are expired
+ * or expiring go (the first one too when its open pack is what makes the item expired or expiring); the rest stay
+ * with their dates. `null` when there is nothing expired or expiring to throw away.
+ */
+export function thrownAway(
+  item: Item,
+  today: string,
+  soonDays: number
+): { changes: Partial<Pick<Item, "quantity" | "expiry" | "opened_on" | "batches">>; amount: number; clearDate?: boolean } | null {
+  const s = itemStatus(item, today, soonDays);
+  if (s.out || !(s.expired || s.soon)) return null;
+  const batches = normBatches(batchesOf(item));
+  if (batches.length < 2) return { changes: { quantity: 0, expiry: null, opened_on: null }, amount: round3(item.quantity) };
+  const gone = (b: Batch, i: number) => {
+    const days = b.expiry ? daysBetween(today, b.expiry) : null;
+    return (days != null && days <= soonDays) || (i === 0 && s.byOpening);
+  };
+  const kept = batches.filter((b, i) => !gone(b, i));
+  const amount = round3(totalOf(batches) - totalOf(kept));
+  // Everything went: the integration keeps the last date on an empty item, so the date is cleared after (`clearDate`).
+  if (!kept.length) return { changes: { batches: [], opened_on: null }, amount, clearDate: true };
+  const changes: Partial<Pick<Item, "quantity" | "expiry" | "opened_on" | "batches">> = { batches: kept };
+  // The open pack is in the first batch: when that batch goes, so does its opened date.
+  if (gone(batches[0], 0)) changes.opened_on = null;
+  return { changes, amount };
 }
 
 /** Whether an item needs attention (drives the icon tint and the "Low" filter). */
@@ -423,17 +495,30 @@ export function diffFields<T extends Record<string, unknown>>(before: Partial<T>
 }
 
 /** "520 1127, 5208069003184" -> ["5201127", "5208069003184"]: what the sheet's text field holds, as a list. */
+/**
+ * The sheet's barcodes field: codes separated by commas, each optionally with the amount one pack adds
+ * (`3256222113555 = 200`, issue #17). Spaces and dashes inside a code are ignored.
+ */
 export function parseBarcodes(text: string | null | undefined): string[] {
-  const out: string[] = [];
-  for (const part of String(text ?? "").split(/[,;\n]+/)) {
-    const code = part.replace(/[\s-]/g, "");
-    if (code && !out.includes(code)) out.push(code);
-  }
-  return out;
+  return parseBarcodeField(text).codes;
 }
 
-export function formatBarcodes(codes: string[] | null | undefined): string {
-  return (codes ?? []).join(", ");
+export function parseBarcodeField(text: string | null | undefined): { codes: string[]; amounts: Record<string, number> } {
+  const codes: string[] = [];
+  const amounts: Record<string, number> = {};
+  for (const part of String(text ?? "").split(/[,;\n]+/)) {
+    const [raw, amountText] = part.split("=");
+    const code = raw.replace(/[\s-]/g, "");
+    if (!code) continue;
+    if (!codes.includes(code)) codes.push(code);
+    const amount = Number(String(amountText ?? "").trim());
+    if (amountText !== undefined && amountText.trim() !== "" && Number.isFinite(amount) && amount > 0) amounts[code] = amount;
+  }
+  return { codes, amounts };
+}
+
+export function formatBarcodes(codes: string[] | null | undefined, amounts?: Record<string, number> | null): string {
+  return (codes ?? []).map((c) => (amounts?.[c] ? `${c} = ${amounts[c]}` : c)).join(", ");
 }
 
 /** Digits a camera or a handheld scanner gives for a product barcode (EAN-8/13, UPC-A/E). */

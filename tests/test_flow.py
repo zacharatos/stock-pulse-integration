@@ -357,7 +357,9 @@ async def test_lookup_known_item_needs_no_internet(hass, inventory, hass_ws_clie
     client = await hass_ws_client(hass)
     reply = await ws_call(client, {"type": f"{DOMAIN}/item/lookup", "barcode": "520 2576 461208"})
     assert reply["success"], reply
-    assert reply["result"] == {"barcode": "5202576461208", "item_id": item["id"], "product": None, "source": None, "error": None}
+    assert reply["result"] == {
+        "barcode": "5202576461208", "item_id": item["id"], "amount": None, "product": None, "source": None, "error": None
+    }
     assert aioclient_mock.call_count == 0
 
 
@@ -642,3 +644,99 @@ async def test_sheet_save_sends_batches(hass, inventory, hass_ws_client):
     })
     assert reply["success"], reply
     assert stored["quantity"] == 3 and stored["expiry"] == days(40) and stored["batches"] == []
+
+
+# ---- Barcode amounts (issue #17) ------------------------------------------------
+
+
+async def test_barcode_amounts_follow_the_barcodes(hass, inventory):
+    beans = await add(hass, name="Beans", quantity=0, unit="g", barcodes=["3256222113555"],
+                      barcode_amounts={"3256222113555": 200, "3564700005200": "500"})
+    # An amount for a barcode the item didn't list adds the barcode; the list stays a plain list.
+    assert beans["barcodes"] == ["3256222113555", "3564700005200"]
+    assert beans["barcode_amounts"] == {"3256222113555": 200.0, "3564700005200": 500.0}
+
+    # Removing a barcode takes its amount; a UPC-A key is stored in its EAN form.
+    resp = await hass.services.async_call(
+        DOMAIN, "update_item", {"item": "Beans", "barcodes": ["3564700005200"], "barcode_amounts": {"036000291452": 150}},
+        blocking=True, return_response=True,
+    )
+    assert resp["item"]["barcodes"] == ["3564700005200", "0036000291452"]
+    assert resp["item"]["barcode_amounts"] == {"0036000291452": 150.0}
+
+    # Giving a barcode to another item takes its amount away too.
+    await add(hass, name="Other beans", barcodes=["0036000291452"])
+    assert manager(inventory).inventory.items[beans["id"]]["barcode_amounts"] == {}
+
+    # Bad values are refused; items stored before the field load without it.
+    with pytest.raises(vol.Invalid):
+        await add(hass, name="Bad", barcode_amounts={"3256222113555": 0})
+    with pytest.raises(vol.Invalid):
+        await add(hass, name="Bad", barcode_amounts={"not a code": 1})
+    del manager(inventory).inventory.items[beans["id"]]["barcode_amounts"]
+    await hass.services.async_call(DOMAIN, "update_item", {"item": "Beans", "barcode": "3256222113555"}, blocking=True)
+    assert manager(inventory).inventory.items[beans["id"]]["barcode_amounts"] == {}
+
+
+async def test_scanning_a_pack_adds_its_own_amount(hass, inventory, hass_ws_client):
+    await add(hass, name="Beans", quantity=0, unit="g", barcode_amounts={"3256222113555": 200, "3564700005200": 500})
+    # The action with a barcode and no quantity adds that pack's amount; a quantity still wins.
+    item = await add(hass, name="Beans", barcode="3564700005200")
+    assert item["quantity"] == 500
+    item = await add(hass, name="Beans", barcode="3256222113555")
+    assert item["quantity"] == 700
+    item = await add(hass, name="Beans", barcode="3256222113555", quantity=400)
+    assert item["quantity"] == 1100
+
+    # The lookup tells the card the pack's amount.
+    client = await hass_ws_client(hass)
+    reply = await ws_call(client, {"type": f"{DOMAIN}/item/lookup", "barcode": "3256222113555"})
+    assert reply["result"]["item_id"] == item["id"] and reply["result"]["amount"] == 200
+
+
+async def test_stock_back_from_nothing_drops_the_old_date(hass, inventory):
+    item = await add(hass, name="Rolls", quantity=1, expiry=days(-3))
+    m = manager(inventory)
+    await m.async_adjust(item["id"], -1)
+    assert m.get(item["id"])["expiry"] == days(-3)  # still says when the last ones went off
+    await m.async_adjust(item["id"], 2)
+    assert m.get(item["id"])["quantity"] == 2 and m.get(item["id"])["expiry"] is None
+    await m.async_adjust(item["id"], 1)
+    assert m.get(item["id"])["expiry"] is None  # topping up keeps whatever the stock has
+
+
+# ---- Frozen-on date (issue #8) ------------------------------------------------
+
+
+def test_freezer_time_counts_towards_expiry():
+    from datetime import date
+    from custom_components.stock_pulse.logic import add_months, effective_expiry, expiry_state
+
+    assert add_months(date(2026, 1, 31), 1) == date(2026, 2, 28)
+    assert add_months(date(2026, 11, 29), 3) == date(2027, 2, 28)
+    assert add_months(date(2026, 5, 15), 12) == date(2027, 5, 15)
+    mince = {"quantity": 2, "frozen_on": "2026-06-01", "freezer_months": 4, "expiry": None}
+    assert effective_expiry(mince) == ("2026-10-01", False)
+    assert expiry_state(mince, date(2026, 11, 29), 3) == "expired"
+    # A best-before that comes first still wins; no months, no limit (the date only tells its age).
+    assert effective_expiry({**mince, "expiry": "2026-08-01"}) == ("2026-08-01", False)
+    assert effective_expiry({**mince, "freezer_months": None}) == (None, False)
+
+
+async def test_frozen_on_and_freezer_months(hass, inventory):
+    item = await add(hass, name="Mince", quantity=2, location="freezer", frozen_on=days(-30), freezer_months=3)
+    assert item["frozen_on"] == days(-30) and item["freezer_months"] == 3
+    with pytest.raises(vol.Invalid):
+        await add(hass, name="Bad", freezer_months=0)
+    with pytest.raises(vol.Invalid):
+        await add(hass, name="Bad", freezer_months=1.5)
+    m = manager(inventory)
+    # Used up and bought again: the old bag's frozen-on date goes; the months it keeps stay with the item.
+    await m.async_adjust(item["id"], -2)
+    assert m.get(item["id"])["frozen_on"] == days(-30)
+    await m.async_adjust(item["id"], 1, days(200))
+    assert m.get(item["id"])["frozen_on"] is None and m.get(item["id"])["freezer_months"] == 3
+    # Topping up stock that is there keeps the oldest bag's date.
+    await m.async_update_item(item["id"], {"frozen_on": days(-10)})
+    await m.async_adjust(item["id"], 1)
+    assert m.get(item["id"])["frozen_on"] == days(-10)

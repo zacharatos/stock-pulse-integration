@@ -12,6 +12,7 @@ from homeassistant.helpers import config_validation as cv
 from .const import (
     ATTR_AMOUNT,
     ATTR_BARCODE,
+    ATTR_BARCODE_AMOUNTS,
     ATTR_BARCODES,
     ATTR_BATCHES,
     ATTR_EXPIRY,
@@ -88,7 +89,9 @@ def async_register_services(hass: HomeAssistant) -> None:
                 data.pop(ATTR_EXPIRY, None)
                 item = await manager.async_update_item(existing["id"], data)
             else:
-                amount = data.pop("quantity", 1.0)
+                # A scanned pack with its own amount (issue #17) adds that much when no quantity is given.
+                pack = (existing.get(ATTR_BARCODE_AMOUNTS) or {}).get(norm_barcode(call.data.get(ATTR_BARCODE)) or "")
+                amount = data.pop("quantity", pack or 1.0)
                 # With batches on, a date on what you add starts a batch for it instead of replacing the item's.
                 expiry = data.pop(ATTR_EXPIRY) if manager.batches and amount > 0 and data.get(ATTR_EXPIRY) else None
                 if data:

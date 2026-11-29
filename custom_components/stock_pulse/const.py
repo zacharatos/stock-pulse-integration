@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Final
 
 DOMAIN: Final = "stock_pulse"
-VERSION: Final = "1.6.0"
+VERSION: Final = "1.7.0"
 
 STORAGE_VERSION: Final = 1
 
@@ -50,8 +50,13 @@ ATTR_AUTO_SHOP: Final = "auto_shop"
 ATTR_NOTES: Final = "notes"
 ATTR_ICON: Final = "icon"
 ATTR_BARCODES: Final = "barcodes"
+# How much one pack with a given barcode adds (issue #17): {barcode: amount}, in the item's unit.
+ATTR_BARCODE_AMOUNTS: Final = "barcode_amounts"
 ATTR_OPENED_ON: Final = "opened_on"
 ATTR_DAYS_AFTER_OPENING: Final = "days_after_opening"
+# Home-frozen food (issue #8): the day it went into the freezer, and how many months it keeps there.
+ATTR_FROZEN_ON: Final = "frozen_on"
+ATTR_FREEZER_MONTHS: Final = "freezer_months"
 ATTR_BATCHES: Final = "batches"
 # Actions only: one barcode to add to an item's list.
 ATTR_BARCODE: Final = "barcode"
@@ -73,8 +78,11 @@ EDITABLE_FIELDS: Final = (
     ATTR_NOTES,
     ATTR_ICON,
     ATTR_BARCODES,
+    ATTR_BARCODE_AMOUNTS,
     ATTR_OPENED_ON,
     ATTR_DAYS_AFTER_OPENING,
+    ATTR_FROZEN_ON,
+    ATTR_FREEZER_MONTHS,
     ATTR_BATCHES,
 )
 

@@ -22,6 +22,7 @@ import {
   normBatches,
   openPackFinished,
   parseBarcodes,
+  parseBarcodeField,
   presentValues,
   putBatches,
   scoped,
@@ -51,7 +52,7 @@ const items = [
 const statuses = new Map(items.map((i) => [i.id, itemStatus(i, TODAY, 3)]));
 
 test("status", () => {
-  assert.deepEqual(statuses.get("a"), { out: false, low: true, days: null, expired: false, soon: false, onList: false, byOpening: false, openedDays: null });
+  assert.deepEqual(statuses.get("a"), { out: false, low: true, days: null, expired: false, soon: false, onList: false, byOpening: false, openedDays: null, byFreezer: false, frozenDays: null });
   assert.equal(statuses.get("b").soon, true);
   assert.equal(statuses.get("c").expired, true);
   assert.equal(statuses.get("d").out, true);
@@ -222,7 +223,7 @@ test("barcodes: the sheet's text field, scanner input, and search", () => {
 
 test("an opened pack counts from opening, like the integration", () => {
   const turkey = item("t", "Smoked turkey", { expiry: "2026-12-29", opened_on: "2026-10-01", days_after_opening: 10 });
-  assert.deepEqual(effectiveExpiry(turkey), { date: "2026-10-11", byOpening: true });
+  assert.deepEqual(effectiveExpiry(turkey), { date: "2026-10-11", byOpening: true, byFreezer: false });
   const s = itemStatus(turkey, TODAY, 3);
   assert.equal(s.days, 4);
   assert.equal(s.byOpening, true);
@@ -230,8 +231,8 @@ test("an opened pack counts from opening, like the integration", () => {
   assert.ok(!s.soon);
   assert.ok(itemStatus(turkey, "2026-10-09", 3).soon);
   assert.ok(itemStatus(turkey, "2026-10-12", 3).expired);
-  assert.deepEqual(effectiveExpiry({ ...turkey, expiry: "2026-10-05" }), { date: "2026-10-05", byOpening: false });
-  assert.deepEqual(effectiveExpiry(item("m", "Milk")), { date: null, byOpening: false });
+  assert.deepEqual(effectiveExpiry({ ...turkey, expiry: "2026-10-05" }), { date: "2026-10-05", byOpening: false, byFreezer: false });
+  assert.deepEqual(effectiveExpiry(item("m", "Milk")), { date: null, byOpening: false, byFreezer: false });
   assert.equal(itemStatus(item("m", "Milk"), TODAY, 3).openedDays, null);
 });
 
@@ -319,4 +320,81 @@ test("using up the open pack with batches clears its date", () => {
   // From nothing: sealed, and the new date comes with it.
   const empty = item("e", "Empty", { unit: "pack", quantity: 0, expiry: "2026-10-01", opened_on: "2026-09-20" });
   assert.equal(stockChanges(empty, { batches: [{ quantity: 2, expiry: "2026-12-24" }] }).opened_on, null);
+});
+
+test("barcodes can carry the amount one pack adds (issue #17)", () => {
+  assert.deepEqual(parseBarcodeField("3256222113555 = 200, 3564700005200=500, 3250390000860"), {
+    codes: ["3256222113555", "3564700005200", "3250390000860"],
+    amounts: { "3256222113555": 200, "3564700005200": 500 },
+  });
+  // An empty or a bad amount: the barcode stays, the amount doesn't. (Commas separate barcodes, so decimals take a dot.)
+  assert.deepEqual(parseBarcodeField("111111 = 0.5; 222222 =; 333333 = lots; 444444 = 0"), {
+    codes: ["111111", "222222", "333333", "444444"],
+    amounts: { "111111": 0.5 },
+  });
+  assert.deepEqual(parseBarcodes("3256222113555 = 200"), ["3256222113555"]);
+  assert.equal(formatBarcodes(["3256222113555", "3250390000860"], { "3256222113555": 200 }), "3256222113555 = 200, 3250390000860");
+  // What the sheet writes, it reads back the same.
+  const text = formatBarcodes(["1", "2"], { "1": 1.5 });
+  const back = parseBarcodeField(text);
+  assert.equal(formatBarcodes(back.codes, back.amounts), text);
+});
+
+test("threw it away: only what has gone off goes (issue #13)", async () => {
+  const { thrownAway } = await import("../src/model.ts");
+  const today = "2026-11-29";
+  const base = { id: "1", name: "Yoghurt", unit: "pcs", min_quantity: null, restock_quantity: null, auto_shop: true, shopping: null };
+  // A plain expired item: to 0, no date, no opened date.
+  assert.deepEqual(thrownAway({ ...base, quantity: 3, expiry: "2026-11-20", opened_on: "2026-11-18" }, today, 3), {
+    changes: { quantity: 0, expiry: null, opened_on: null },
+    amount: 3,
+  });
+  // Nothing expired or expiring, or nothing left: nothing to throw away.
+  assert.equal(thrownAway({ ...base, quantity: 3, expiry: "2026-12-20" }, today, 3), null);
+  assert.equal(thrownAway({ ...base, quantity: 0, expiry: "2026-11-20" }, today, 3), null);
+  // With batches: the expired and the expiring go, the later one stays with its date.
+  const batched = {
+    ...base, quantity: 6, expiry: "2026-11-25",
+    batches: [{ quantity: 1, expiry: "2026-11-25" }, { quantity: 2, expiry: "2026-12-01" }, { quantity: 3, expiry: "2026-12-30" }],
+  };
+  assert.deepEqual(thrownAway(batched, today, 3), {
+    changes: { batches: [{ quantity: 3, expiry: "2026-12-30" }], opened_on: null },
+    amount: 3,
+  });
+  // Everything has gone off: all of it goes, and the date is cleared after.
+  const allBad = { ...batched, batches: [{ quantity: 1, expiry: "2026-11-25" }, { quantity: 2, expiry: "2026-12-01" }], quantity: 3 };
+  assert.deepEqual(thrownAway(allBad, today, 3), { changes: { batches: [], opened_on: null }, amount: 3, clearDate: true });
+  // The open pack of the first batch is what went off: that batch goes, the rest stays (and so does no opened date).
+  const opened = {
+    ...base, quantity: 4, expiry: "2026-12-20", opened_on: "2026-11-20", days_after_opening: 5,
+    batches: [{ quantity: 1, expiry: "2026-12-20" }, { quantity: 3, expiry: "2027-01-30" }],
+  };
+  assert.deepEqual(thrownAway(opened, today, 3), {
+    changes: { batches: [{ quantity: 3, expiry: "2027-01-30" }], opened_on: null },
+    amount: 1,
+  });
+});
+
+test("frozen-on date and freezer time (issue #8)", async () => {
+  const { addMonths, effectiveExpiry, frozenAge, itemStatus } = await import("../src/model.ts");
+  // The same month arithmetic as logic.py `add_months`.
+  assert.equal(addMonths("2026-01-31", 1), "2026-02-28");
+  assert.equal(addMonths("2026-11-29", 3), "2027-02-28");
+  assert.equal(addMonths("2026-05-15", 12), "2027-05-15");
+  const mince = { id: "m", name: "Mince", quantity: 2, unit: "pcs", frozen_on: "2026-06-01", freezer_months: 4, expiry: null };
+  assert.deepEqual(effectiveExpiry(mince), { date: "2026-10-01", byOpening: false, byFreezer: true });
+  const s = itemStatus(mince, "2026-11-29", 3);
+  assert.equal(s.expired, true);
+  assert.equal(s.byFreezer, true);
+  assert.equal(s.frozenDays, 181);
+  // Without months there is no limit, only the age; an earlier best-before still wins.
+  assert.deepEqual(effectiveExpiry({ ...mince, freezer_months: null }), { date: null, byOpening: false, byFreezer: false });
+  assert.deepEqual(effectiveExpiry({ ...mince, expiry: "2026-08-01" }), { date: "2026-08-01", byOpening: false, byFreezer: false });
+  // Empty: no age to show.
+  assert.equal(itemStatus({ ...mince, quantity: 0 }, "2026-11-29", 3).frozenDays, null);
+  // The hint's units.
+  assert.deepEqual(frozenAge(0), { unit: "days", n: 0 });
+  assert.deepEqual(frozenAge(9), { unit: "days", n: 9 });
+  assert.deepEqual(frozenAge(20), { unit: "weeks", n: 2 });
+  assert.deepEqual(frozenAge(95), { unit: "months", n: 3 });
 });

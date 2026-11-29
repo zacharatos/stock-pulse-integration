@@ -70,10 +70,16 @@ export interface Item {
   icon: string | null;
   /** EAN/UPC digits; scanning one of them finds this item. Missing on items stored before 1.3.0. */
   barcodes?: string[];
+  /** How much one pack with each barcode adds (issue #17). Missing on items stored before 1.7.0. */
+  barcode_amounts?: Record<string, number>;
   /** ISO date the pack in use was opened. Missing on items stored before 1.3.0. */
   opened_on?: string | null;
   /** Days it keeps once opened; with opened_on it can bring the date forward. */
   days_after_opening?: number | null;
+  /** Home-frozen food (issue #8): the day it went into the freezer. Missing on items stored before 1.7.0. */
+  frozen_on?: string | null;
+  /** Months it keeps in the freezer; with frozen_on it becomes a use-by date. */
+  freezer_months?: number | null;
   /**
    * Two or more packs with their own dates, soonest first (undated last); empty for an item with one date.
    * quantity is then their total and expiry the earliest date. Missing on items stored before 1.5.0.
@@ -100,8 +106,11 @@ export type ItemFields = Partial<
     | "notes"
     | "icon"
     | "barcodes"
+    | "barcode_amounts"
     | "opened_on"
     | "days_after_opening"
+    | "frozen_on"
+    | "freezer_months"
     | "batches"
   >
 >;
@@ -130,6 +139,8 @@ export interface LookupResult {
   barcode: string;
   /** The item that already has this barcode. */
   item_id: string | null;
+  /** That item's amount for this barcode (one pack), when one was set. */
+  amount?: number | null;
   /** Fields to prefill a new item with, from the open product databases. */
   product: { name: string; category: string | null; notes: string | null; image: string | null } | null;
   source: string | null;

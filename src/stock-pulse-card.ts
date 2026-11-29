@@ -23,11 +23,13 @@ import {
   needsStock,
   norm,
   normBatches,
-  parseBarcodes,
+  parseBarcodeField,
   presentValues,
   scoped,
   sortItems,
   stepFor,
+  frozenAge,
+  thrownAway,
   todayISO,
   totalOf,
   type Filter,
@@ -40,7 +42,7 @@ import { cardStyles, dialogStyles } from "./styles";
 import { defineElement } from "./register";
 import "./editor";
 
-export const VERSION = "1.6.0";
+export const VERSION = "1.7.0";
 const WS = "stock_pulse";
 const GROUP_BY = ["category", "location", "none"];
 const FILTER_BY = ["location", "category", "both", "none"];
@@ -56,7 +58,7 @@ declare global {
 }
 
 /** The sheet's form: like an item, but barcodes are one comma-separated text field. */
-type FormFields = Omit<ItemFields, "barcodes"> & { barcodes?: string };
+type FormFields = Omit<ItemFields, "barcodes" | "barcode_amounts"> & { barcodes?: string };
 
 /** How the sheet was reached by a scan, for the line under its title. */
 interface ScanNote {
@@ -71,6 +73,19 @@ interface ScanNote {
 interface BatchRow {
   quantity: number | null;
   expiry: string | null;
+}
+
+/** The short sheet a scanned pack of a known item opens: how much, its best-before date, and whether to remember the amount. */
+interface RestockState {
+  itemId: string;
+  code: string;
+  /** What this barcode already adds, when it has an amount of its own. */
+  stored?: number;
+  amount?: number;
+  expiry?: string;
+  remember: boolean;
+  busy: boolean;
+  error?: string;
 }
 
 interface DialogState {
@@ -173,9 +188,18 @@ const EDITABLE: (keyof ItemFields)[] = [
   "notes",
   "icon",
   "barcodes",
+  "barcode_amounts",
   "opened_on",
   "days_after_opening",
+  "frozen_on",
+  "freezer_months",
 ];
+
+/** The sheet's barcodes text as the two item fields: the codes, and the amounts some of them carry (issue #17). */
+function barcodeFields(text: string | undefined): { barcodes: string[]; barcode_amounts: Record<string, number> } {
+  const { codes, amounts } = parseBarcodeField(text);
+  return { barcodes: codes, barcode_amounts: amounts };
+}
 
 export class StockPulseCard extends LitElement {
   @property({ attribute: false }) hass?: HomeAssistant;
@@ -187,6 +211,7 @@ export class StockPulseCard extends LitElement {
   @state() private _filter: Filter = { kind: "all" };
   @state() private _dialog?: DialogState;
   @state() private _scan?: ScanState;
+  @state() private _restock?: RestockState;
 
   private _unsub?: Promise<() => unknown>;
   private _subscribedTo?: string;
@@ -443,9 +468,11 @@ export class StockPulseCard extends LitElement {
         </div>
         ${this._dialog && snap
           ? this._renderDialog(this._dialog, snap)
-          : this._scan && snap
-            ? this._renderScan(this._scan)
-            : nothing}
+          : this._restock && snap
+            ? this._renderRestock(this._restock, snap)
+            : this._scan && snap
+              ? this._renderScan(this._scan)
+              : nothing}
       </ha-card>
     `;
   }
@@ -599,11 +626,22 @@ export class StockPulseCard extends LitElement {
       if (s.soon) return this._t("open_use_in", { n: s.days });
       return this._t("open_use_by", { date: this._formatDate(effectiveExpiry(item).date!) });
     }
+    if (s.byFreezer) {
+      // The months it keeps in the freezer set the date: say it that way.
+      if (s.days < 0) return this._t("freezer_past");
+      if (s.soon) return s.days === 0 ? this._t("freezer_use_today") : this._t("freezer_use_in", { n: s.days });
+      return this._t("freezer_use_by", { date: this._formatDate(effectiveExpiry(item).date!) });
+    }
     if (s.days < 0) return s.days === -1 ? this._t("expired_yesterday") : this._t("expired_ago", { n: -s.days });
     if (s.days === 0) return this._t("expires_today");
     if (s.days === 1) return this._t("expires_tomorrow");
     if (s.soon) return this._t("expires_in", { n: s.days });
     return this._t("expires_on", { date: this._formatDate(item.expiry!) });
+  }
+
+  private _frozenText(days: number): string {
+    const { unit, n } = frozenAge(days);
+    return n === 0 ? this._t("frozen_today") : this._t(`frozen_${unit}`, { n });
   }
 
   private _formatDate(iso: string): string {
@@ -629,6 +667,8 @@ export class StockPulseCard extends LitElement {
     // A date far away is noise in the list (it's in the sheet); it earns a place when sorting by date.
     const expiry = s.expired || s.soon || this._config!.sort === "expiry" ? this._expiryText(s, item) : undefined;
     if (expiry) meta.push({ text: expiry, tone: s.expired ? "bad" : s.soon ? "warn" : undefined });
+    // "Frozen 3 months ago" (issue #8): calm text; the colour comes only from the expiry above, once past its time.
+    if (s.frozenDays != null && !(expiry && s.byFreezer)) meta.push({ text: this._frozenText(s.frozenDays) });
     if (item.location && groupBy !== "location" && !scopedTo) {
       meta.push({ text: labelFor(this.hass, "loc", item.location) });
     }
@@ -686,7 +726,8 @@ export class StockPulseCard extends LitElement {
     snap: Snapshot,
     withBarcodes: boolean,
     withOpened: boolean,
-    part: "all" | "name" | "rest" = "all"
+    part: "all" | "name" | "rest" = "all",
+    withFrozen = false
   ): Record<string, unknown>[] {
     const items = snap.items;
     const options = (field: "unit" | "category" | "location", builtIn: string[], prefix: "unit" | "cat" | "loc") => {
@@ -719,6 +760,19 @@ export class StockPulseCard extends LitElement {
       },
       batched ? keeps : { type: "grid", name: "", schema: [{ name: "expiry", selector: { date: {} } }, keeps] },
       ...(withOpened ? [{ name: "opened_on", selector: { date: {} } }] : []),
+      // Home-frozen food (issue #8): only for things in the freezer, or that already have a frozen-on date.
+      ...(withFrozen
+        ? [
+            {
+              type: "grid",
+              name: "",
+              schema: [
+                { name: "frozen_on", selector: { date: {} } },
+                { name: "freezer_months", selector: { number: { min: 1, max: 60, step: 1, mode: "box" } } },
+              ],
+            },
+          ]
+        : []),
       {
         type: "grid",
         name: "",
@@ -745,6 +799,8 @@ export class StockPulseCard extends LitElement {
     else if (config.categories?.length === 1) data.category = config.categories[0];
     // What the product databases said wins over the card's scope only where they say something.
     for (const [key, value] of Object.entries(extra)) if (value != null && value !== "") (data as Record<string, unknown>)[key] = value;
+    // Something added to the freezer was frozen today (issue #8); the date can be changed in the sheet.
+    if (data.location === "freezer" && !data.frozen_on) data.frozen_on = todayISO();
     await loadHaElements();
     const form = this._toForm(data);
     this._dialog = { mode: "add", data: form, original: {}, armed: false, busy: false, scan, showBarcodes: !!form.barcodes, showOpened: false };
@@ -790,7 +846,7 @@ export class StockPulseCard extends LitElement {
       unit: toFormValue(this.hass, "unit", data.unit),
       category: toFormValue(this.hass, "cat", data.category),
       location: toFormValue(this.hass, "loc", data.location),
-      barcodes: data.barcodes?.length ? formatBarcodes(data.barcodes) : undefined,
+      barcodes: data.barcodes?.length ? formatBarcodes(data.barcodes, data.barcode_amounts) : undefined,
     };
   }
 
@@ -802,7 +858,7 @@ export class StockPulseCard extends LitElement {
       unit: fromFormValue(this.hass, "unit", data.unit, snap.units) ?? "pcs",
       category: fromFormValue(this.hass, "cat", data.category, snap.categories),
       location: fromFormValue(this.hass, "loc", data.location, snap.locations),
-      barcodes: parseBarcodes(data.barcodes),
+      ...barcodeFields(data.barcodes),
     };
   }
 
@@ -824,6 +880,8 @@ export class StockPulseCard extends LitElement {
     const openedPill = !!s && s.openedDays != null && !(s.byOpening && (s.expired || s.soon)) && !buying;
     // A plain item's best-before is replaced by the new packs' on Save, so the old date's pill would mislead.
     const datePill = !!s && (s.expired || s.soon) && !!expiry && !(buying && !d.batches && !d.originalBatches);
+    // Clearing out the fridge (issue #13): what has gone off goes to 0 in one tap. Not while buying.
+    const throwable = item && d.mode === "edit" && !buying ? thrownAway(item, todayISO(), snap.settings.expiring_days) : null;
 
     return html`
       <dialog class="sp-dialog" aria-label=${title} @close=${this._onDialogClosed} @click=${this._onBackdrop}>
@@ -837,7 +895,7 @@ export class StockPulseCard extends LitElement {
           </div>
           <div class="d-body">
             ${d.scan ? html`<div class="d-note">${this._scanNote(d.scan, item)}</div>` : nothing}
-            ${item && s && (s.out || s.low || s.onList || datePill || openable || openedPill)
+            ${item && s && (s.out || s.low || s.onList || datePill || openable || openedPill || throwable)
               ? html`<div class="d-status">
                   ${s.out
                     ? html`<span class="pill bad"><ha-icon icon="mdi:alert-circle-outline"></ha-icon>${this._t("out_of_stock")}</span>`
@@ -856,6 +914,17 @@ export class StockPulseCard extends LitElement {
                     ? html`<span class="pill"><ha-icon icon="mdi:package-variant"></ha-icon>${s.openedDays === 0
                         ? this._t("opened_today")
                         : this._t("opened_ago", { n: s.openedDays! })}</span>`
+                    : nothing}
+                  ${throwable
+                    ? html`<button
+                        class="bought"
+                        aria-label=${this._t("threw_away_aria", { amount: this._amountText(item!, throwable.amount) })}
+                        ?disabled=${d.busy}
+                        @click=${() => this._onThrewAway(item!)}
+                      >
+                        <ha-icon icon="mdi:delete-variant"></ha-icon>${this._t("threw_away")}
+                        <span class="amount">−${this._amountText(item!, throwable.amount)}</span>
+                      </button>`
                     : nothing}
                   ${openable
                     ? html`<button class="bought" aria-label=${this._t("opened_aria")} ?disabled=${d.busy} @click=${() => this._onOpened(item!)}>
@@ -919,16 +988,21 @@ export class StockPulseCard extends LitElement {
     return html`<ha-form
       .hass=${this.hass}
       .data=${d.data}
-      .schema=${this._schema(snap, d.showBarcodes, d.showOpened, part)}
+      .schema=${this._schema(snap, d.showBarcodes, d.showOpened, part, part !== "name" && this._inFreezer(d.data, snap))}
       .computeLabel=${(f: { name: string }) => (item && f.name === "quantity" ? this._t("f_bought") : this._t(`f_${f.name}`))}
       .computeHelper=${(f: { name: string }) =>
         item && f.name === "quantity"
           ? this._t("h_bought", { have: this._amountText(item, item.quantity) })
-          : ["min_quantity", "restock_quantity", "barcodes"].includes(f.name)
+          : ["min_quantity", "restock_quantity", "barcodes", "freezer_months"].includes(f.name)
             ? this._t(`h_${f.name}`)
             : undefined}
       @value-changed=${this._onFormChanged}
     ></ha-form>`;
+  }
+
+  /** Whether the sheet is about something in the freezer: its location, or a frozen-on date or freezer time it has. */
+  private _inFreezer(data: FormFields, snap: Snapshot): boolean {
+    return fromFormValue(this.hass, "loc", data.location, snap.locations) === "freezer" || !!data.frozen_on || !!data.freezer_months;
   }
 
   private _onFormChanged = (ev: CustomEvent<{ value: FormFields }>) => {
@@ -937,6 +1011,10 @@ export class StockPulseCard extends LitElement {
     if (!d) return;
     // With batches there are two forms, each holding its part of the item: keep the other's fields.
     const data = d.batches ? { ...d.data, ...ev.detail.value } : { ...ev.detail.value };
+    // A new item moved to the freezer was frozen today, unless a date was given (issue #8).
+    if (d.mode === "add" && this._snap && !data.frozen_on && this._inFreezer(data, this._snap) && !this._inFreezer(d.data, this._snap)) {
+      data.frozen_on = todayISO();
+    }
     this._dialog = { ...d, data, armed: false, error: undefined };
   };
 
@@ -1076,7 +1154,7 @@ export class StockPulseCard extends LitElement {
         await this._call({ type: `${WS}/item/add`, item: fields });
         this._query = "";
       } else {
-        const { barcodes, ...rest } = data;
+        const { barcodes, barcode_amounts, ...rest } = data;
         const was = normBatches(batchesOf({ quantity: d.original.quantity ?? 0, expiry: d.original.expiry ?? null, batches: d.originalBatches }));
         // After a scan: what was bought, added to what is in stock now (the form's best-before is the new packs').
         let restocked = 0;
@@ -1084,8 +1162,11 @@ export class StockPulseCard extends LitElement {
           restocked = batched ? totalOf(rows) - totalOf(was) : Math.max(0, Number(rest.quantity) || 0);
           if (!batched) rest.quantity = Math.round((item.quantity + restocked) * 1000) / 1000;
         }
-        const changes = diffFields<Record<string, unknown>>({ ...d.original, barcodes: undefined }, rest) as ItemFields;
-        if (formatBarcodes(barcodes) !== formatBarcodes(d.original.barcodes)) changes.barcodes = barcodes;
+        const changes = diffFields<Record<string, unknown>>({ ...d.original, barcodes: undefined, barcode_amounts: undefined }, rest) as ItemFields;
+        if (formatBarcodes(barcodes, barcode_amounts) !== formatBarcodes(d.original.barcodes, d.original.barcode_amounts)) {
+          changes.barcodes = barcodes;
+          changes.barcode_amounts = barcode_amounts;
+        }
         if (batched) {
           delete changes.quantity;
           delete changes.expiry;
@@ -1173,6 +1254,24 @@ export class StockPulseCard extends LitElement {
     toast(this, this._t("restocked", { name: item.name, amount: this._amountText(item, amount) }));
   }
 
+  /** Threw it away (issue #13): what has gone off goes, in one tap; the shopping list follows its normal rules. */
+  private async _onThrewAway(item: Item): Promise<void> {
+    const d = this._dialog;
+    const snap = this._snap;
+    if (!d || d.busy || !snap) return;
+    const result = thrownAway(item, todayISO(), snap.settings.expiring_days);
+    if (!result) return;
+    this._dialog = { ...d, busy: true, error: undefined };
+    try {
+      await this._call({ type: `${WS}/item/update`, item_id: item.id, changes: result.changes });
+      if (result.clearDate) await this._call({ type: `${WS}/item/update`, item_id: item.id, changes: { expiry: null } });
+      toast(this, this._t("threw_away_toast", { name: item.name, amount: this._amountText(item, result.amount) }));
+      this._closeDialog();
+    } catch (err) {
+      if (this._dialog) this._dialog = { ...this._dialog, busy: false, error: errorMessage(err) };
+    }
+  }
+
   /** Opened a pack: today becomes its opened-on date, one tap, like Bought. */
   private async _onOpened(item: Item): Promise<void> {
     const d = this._dialog;
@@ -1188,6 +1287,136 @@ export class StockPulseCard extends LitElement {
   }
 
   // ---- Scanning -------------------------------------------------------------
+
+  // ---- A known pack scanned: the short restock sheet ----------------------------------------------
+
+  /**
+   * A scanned pack of something we already have was bought. Ask only how much and its best-before date, and add
+   * it as stock (a batch of its own when it has a date). One pack's worth to start: the barcode's own amount
+   * (issue #17), else the item's buy amount (a 9-pack of rolls, a 400 g block), else one step of its unit.
+   */
+  private async _openRestock(item: Item, code: string, stored?: number | null): Promise<void> {
+    await loadHaElements();
+    this._restock = {
+      itemId: item.id,
+      code,
+      stored: stored ?? undefined,
+      amount: stored || item.restock_quantity || stepFor(item.unit),
+      expiry: undefined,
+      remember: !!stored,
+      busy: false,
+    };
+  }
+
+  private _renderRestock(r: RestockState, snap: Snapshot): TemplateResult {
+    const item = snap.items.find((i) => i.id === r.itemId);
+    if (!item) return html``;
+    const unit = item.unit === "pcs" ? undefined : labelFor(this.hass, "unit", item.unit, r.amount ?? 2);
+    const schema = [
+      {
+        type: "grid",
+        name: "",
+        schema: [
+          { name: "amount", required: true, selector: { number: { min: 0, step: "any", mode: "box", ...(unit ? { unit_of_measurement: unit } : {}) } } },
+          { name: "expiry", selector: { date: {} } },
+        ],
+      },
+      { name: "remember", selector: { boolean: {} } },
+    ];
+    const amountText = r.amount ? this._amountText(item, r.amount) : "";
+    const label = (f: { name: string }) =>
+      f.name === "amount"
+        ? this._t("f_bought")
+        : f.name === "expiry"
+          ? this._t("f_expiry")
+          : this._t("restock_remember", { amount: amountText });
+    const helper = (f: { name: string }) =>
+      f.name === "amount" ? this._t("h_bought", { have: this._amountText(item, item.quantity) }) : f.name === "remember" ? r.code : undefined;
+    const valid = !!r.amount && r.amount > 0;
+    return html`
+      <dialog class="sp-dialog restock" aria-label=${item.name} @close=${this._onRestockClosed} @click=${this._onBackdrop}>
+        <div class="surface">
+          <div class="d-head">
+            <div class="badge"><ha-icon .icon=${itemIcon(item)}></ha-icon></div>
+            <div class="d-title">${item.name}</div>
+            <button class="round" aria-label=${this._t("close")} @click=${this._closeDialog}>
+              <ha-icon icon="mdi:close"></ha-icon>
+            </button>
+          </div>
+          <div class="d-body">
+            <div class="d-note">${this._t("restock_note")}</div>
+            <ha-form
+              .hass=${this.hass}
+              .data=${{ amount: r.amount, expiry: r.expiry, remember: r.remember }}
+              .schema=${schema}
+              .computeLabel=${label}
+              .computeHelper=${helper}
+              @value-changed=${this._onRestockChanged}
+            ></ha-form>
+            ${r.error ? html`<div class="d-error">${r.error}</div>` : nothing}
+          </div>
+          <div class="d-foot">
+            <button class="btn" aria-label=${this._t("restock_edit")} ?disabled=${r.busy} @click=${() => this._restockToSheet(item)}>
+              <ha-icon icon="mdi:pencil-outline"></ha-icon><span class="lbl">${this._t("restock_edit")}</span>
+            </button>
+            <span class="spacer"></span>
+            <button class="btn cancel" @click=${this._closeDialog}>${this._t("cancel")}</button>
+            <button class="btn filled" ?disabled=${r.busy || !valid} @click=${() => this._onRestockSave(item)}>
+              ${this._t("restock_add")}
+            </button>
+          </div>
+        </div>
+      </dialog>
+    `;
+  }
+
+  private _onRestockChanged = (ev: CustomEvent<{ value: { amount?: number; expiry?: string; remember?: boolean } }>) => {
+    ev.stopPropagation();
+    const r = this._restock;
+    if (!r) return;
+    const v = ev.detail.value;
+    const amount = v.amount == null || (v.amount as unknown) === "" ? undefined : Number(v.amount);
+    this._restock = { ...r, amount, expiry: v.expiry || undefined, remember: !!v.remember, error: undefined };
+  };
+
+  private _onRestockClosed = () => {
+    this._restock = undefined;
+  };
+
+  /** The full item sheet instead, as before 1.7.0: the scanned amount waits in its quantity field (or a new batch row). */
+  private async _restockToSheet(item: Item): Promise<void> {
+    const r = this._restock;
+    if (!r) return;
+    this._restock = undefined;
+    await this._openEdit(item, { code: r.code, outcome: "item", amount: r.amount || item.restock_quantity || stepFor(item.unit) });
+  }
+
+  private async _onRestockSave(item: Item): Promise<void> {
+    const r = this._restock;
+    if (!r || r.busy || !r.amount || r.amount <= 0) return;
+    const amount = Math.round(r.amount * 1000) / 1000;
+    this._restock = { ...r, busy: true, error: undefined };
+    try {
+      // Remember what this barcode adds, so the next scan of it starts there (issue #17).
+      if (r.remember && amount !== r.stored) {
+        await this._call({
+          type: `${WS}/item/update`,
+          item_id: item.id,
+          changes: { barcode_amounts: { ...(item.barcode_amounts ?? {}), [r.code]: amount } },
+        });
+      }
+      // With a date it joins or starts the batch for that date; without one it tops up the stock.
+      await this._call({ type: `${WS}/item/adjust`, item_id: item.id, amount, ...(r.expiry ? { expiry: r.expiry } : {}) });
+      // Back from nothing into the freezer: the new bag was frozen today (topping up keeps the oldest bag's date).
+      if (item.quantity <= 0 && item.location === "freezer") {
+        await this._call({ type: `${WS}/item/update`, item_id: item.id, changes: { frozen_on: todayISO() } });
+      }
+      await this._finishBought(item, amount);
+      this._closeDialog();
+    } catch (err) {
+      if (this._restock) this._restock = { ...this._restock, busy: false, error: errorMessage(err) };
+    }
+  }
 
   private _scanNote(scan: ScanNote, item?: Item): string {
     if (scan.outcome === "item" && item) return this._t("scan_known", { have: this._amountText(item, item.quantity) });
@@ -1364,10 +1593,7 @@ export class StockPulseCard extends LitElement {
     this._scan = undefined;
     const item = result.item_id ? this._snap?.items.find((i) => i.id === result.item_id) : undefined;
     if (item) {
-      // One pack scanned = one pack's worth: the buy amount when the item has one (a 9-pack of rolls,
-      // a 400 g block), else one step of its unit.
-      const amount = item.restock_quantity || stepFor(item.unit);
-      await this._openEdit(item, { code: result.barcode, outcome: "item", amount });
+      await this._openRestock(item, result.barcode, result.amount ?? item.barcode_amounts?.[result.barcode]);
       return;
     }
     const product = result.product;

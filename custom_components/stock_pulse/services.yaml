@@ -52,6 +52,17 @@ add_item:
           max: 3650
           step: 1
           mode: box
+    frozen_on: &frozen_on
+      selector:
+        date:
+    freezer_months: &freezer_months
+      example: 6
+      selector:
+        number:
+          min: 1
+          max: 60
+          step: 1
+          mode: box
     min_quantity: &min_quantity
       example: 2
       selector:
@@ -86,6 +97,12 @@ add_item:
       selector:
         text:
           multiple: true
+    barcode_amounts: &barcode_amounts
+      example:
+        "3256222113555": 200
+        "3564700005200": 500
+      selector:
+        object:
     batches: &batches
       example:
         - quantity: 1
@@ -113,6 +130,8 @@ update_item:
     expiry: *expiry
     opened_on: *opened_on
     days_after_opening: *days_after_opening
+    frozen_on: *frozen_on
+    freezer_months: *freezer_months
     min_quantity: *min_quantity
     restock_quantity: *restock_quantity
     auto_shop: *auto_shop
@@ -120,6 +139,7 @@ update_item:
     icon: *icon
     barcode: *barcode
     barcodes: *barcodes
+    barcode_amounts: *barcode_amounts
     batches: *batches
 
 remove_item:

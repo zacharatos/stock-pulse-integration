@@ -138,6 +138,9 @@
     item("Peas", { quantity: 2, unit: "bag", category: "frozen", location: "freezer", expiry: day(200) }),
     item("Chicken souvlaki", { quantity: 6, unit: "pcs", category: "frozen", location: "freezer", expiry: day(3) }),
     item("Vanilla ice cream", { quantity: 1, unit: "box", category: "frozen", location: "freezer" }),
+    // Home-frozen food (issue #8): one past its freezer time, one with only the date it went in.
+    item("Chicken soup", { quantity: 2, unit: "pcs", category: "frozen", location: "freezer", frozen_on: day(-100), freezer_months: 3 }),
+    item("Bolognese", { quantity: 3, unit: "pcs", category: "frozen", location: "freezer", frozen_on: day(-20) }),
     item("Light bulbs", { quantity: 4, unit: "pcs", category: "household", location: "other", min_quantity: 1 }),
   ];
   // ?batches=1 turns the inventory's Batches option on and adds an item that holds two dates.
@@ -217,7 +220,15 @@
       }
       if (msg.type === "stock_pulse/item/update") {
         const it = find();
-        Object.assign(it, stockChanges(it, msg.changes)); push(); return it;
+        const changes = { ...msg.changes };
+        if (changes.barcode_amounts) {
+          // Like the integration: a barcode given an amount joins the list; an amount without its barcode goes.
+          const codes = [...(changes.barcodes ?? it.barcodes ?? [])];
+          for (const c of Object.keys(changes.barcode_amounts)) if (!codes.includes(c)) codes.push(c);
+          changes.barcodes = codes;
+          changes.barcode_amounts = Object.fromEntries(Object.entries(changes.barcode_amounts).filter(([c]) => codes.includes(c)));
+        }
+        Object.assign(it, stockChanges(it, changes)); push(); return it;
       }
       if (msg.type === "stock_pulse/item/remove") { items.splice(items.indexOf(find()), 1); push(); return null; }
       if (msg.type === "stock_pulse/item/adjust") {
@@ -232,7 +243,7 @@
         // Known in the inventory, found in Open Food Facts, or unknown: like the integration answers.
         const code = msg.barcode.replace(/[\s-]/g, "");
         const known = items.find((i) => (i.barcodes || []).includes(code));
-        if (known) return { barcode: code, item_id: known.id, product: null, source: null, error: null };
+        if (known) return { barcode: code, item_id: known.id, amount: (known.barcode_amounts || {})[code] ?? null, product: null, source: null, error: null };
         if (code === "5208069003184") return { barcode: code, item_id: null, source: "openfoodfacts", error: null,
           product: { name: "Βιτάμ Soft light", category: "food", notes: "225 g", image: null } };
         return { barcode: code, item_id: null, product: null, source: null, error: null };

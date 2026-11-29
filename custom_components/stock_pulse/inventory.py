@@ -15,11 +15,14 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     ATTR_AUTO_SHOP,
+    ATTR_BARCODE_AMOUNTS,
     ATTR_BARCODES,
     ATTR_BATCHES,
     ATTR_CATEGORY,
     ATTR_DAYS_AFTER_OPENING,
     ATTR_EXPIRY,
+    ATTR_FREEZER_MONTHS,
+    ATTR_FROZEN_ON,
     ATTR_ICON,
     ATTR_LOCATION,
     ATTR_MIN_QUANTITY,
@@ -117,6 +120,23 @@ def _barcodes(value: Any) -> list[str]:
     return codes
 
 
+def _barcode_amounts(value: Any) -> dict[str, float]:
+    """How much one pack with each barcode adds: a map of barcode to a positive amount (issue #17)."""
+    if value in (None, ""):
+        return {}
+    if not isinstance(value, dict):
+        raise vol.Invalid("barcode_amounts must be a map of barcode: amount")
+    out: dict[str, float] = {}
+    for raw, amount in value.items():
+        code = norm_barcode(raw)
+        if code is None:
+            raise vol.Invalid(f"not a barcode: {raw}")
+        out[code] = _positive(amount)
+    if len(out) > MAX_BARCODES:
+        raise vol.Invalid(f"at most {MAX_BARCODES} barcodes per item")
+    return out
+
+
 _BATCH = vol.Schema({vol.Required(ATTR_QUANTITY): _non_negative, vol.Optional(ATTR_EXPIRY): _date})
 
 
@@ -129,6 +149,14 @@ def _batches(value: Any) -> list[dict[str, Any]]:
     if len(value) > MAX_BATCHES:
         raise vol.Invalid(f"at most {MAX_BATCHES} batches per item")
     return [{ATTR_QUANTITY: b[ATTR_QUANTITY], ATTR_EXPIRY: b.get(ATTR_EXPIRY)} for b in map(_BATCH, value)]
+
+
+def _freezer_months(value: Any) -> int:
+    """Months food keeps in the freezer: a whole number from 1 to 5 years."""
+    number = _number(value)
+    if number != int(number) or not 1 <= number <= 60:
+        raise vol.Invalid("must be a whole number of months from 1 to 60")
+    return int(number)
 
 
 def _keeps_days(value: Any) -> int:
@@ -153,8 +181,11 @@ ITEM_FIELDS = {
     vol.Optional(ATTR_NOTES): _text,
     vol.Optional(ATTR_ICON): _text,
     vol.Optional(ATTR_BARCODES): _barcodes,
+    vol.Optional(ATTR_BARCODE_AMOUNTS): _barcode_amounts,
     vol.Optional(ATTR_OPENED_ON): _date,
     vol.Optional(ATTR_DAYS_AFTER_OPENING): _optional(_keeps_days),
+    vol.Optional(ATTR_FROZEN_ON): _date,
+    vol.Optional(ATTR_FREEZER_MONTHS): _optional(_freezer_months),
     vol.Optional(ATTR_BATCHES): _batches,
 }
 
@@ -252,8 +283,11 @@ class Inventory:
             ATTR_NOTES: data.get(ATTR_NOTES),
             ATTR_ICON: data.get(ATTR_ICON),
             ATTR_BARCODES: data.get(ATTR_BARCODES) or [],
+            ATTR_BARCODE_AMOUNTS: data.get(ATTR_BARCODE_AMOUNTS) or {},
             ATTR_OPENED_ON: data.get(ATTR_OPENED_ON),
             ATTR_DAYS_AFTER_OPENING: data.get(ATTR_DAYS_AFTER_OPENING),
+            ATTR_FROZEN_ON: data.get(ATTR_FROZEN_ON),
+            ATTR_FREEZER_MONTHS: data.get(ATTR_FREEZER_MONTHS),
             ATTR_BATCHES: data.get(ATTR_BATCHES) or [],
             "created": now,
             "updated": now,

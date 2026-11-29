@@ -9,7 +9,7 @@ A household inventory for Home Assistant, with a shopping list that fills itself
 - **Tick it off the shopping list** when you buy it and the bought amount is added back to the inventory.
 - A card that looks at home next to the built-in cards: search and quick add, filter chips (status, plus categories and/or locations), grouping, +/- steppers, and an edit sheet. English and Greek.
 - **Bought it on the way home?** One tap on **Bought** in an item's sheet adds the amount you'd buy (or the amount on its shopping-list entry), clears the old opened and best-before dates, and takes it off the list.
-- **Scan a barcode** to put the shopping away: a pack you already have asks how many you bought and adds them to what you have; a new one opens the add sheet with its name filled in from [Open Food Facts](https://world.openfoodfacts.org). The barcode stays with the item, so the next scan needs no internet.
+- **Scan a barcode** to put the shopping away: a pack you already have asks only how much you bought and its best-before date, and adds it to what you have (a can of 200 g or 500 g: each barcode can remember its own amount); a new one opens the add sheet with its name filled in from [Open Food Facts](https://world.openfoodfacts.org). The barcode stays with the item, so the next scan needs no internet.
 
 Screenshots are from Home Assistant 2026.2 (sections view, built-in light and dark themes).
 
@@ -113,6 +113,17 @@ Give an item **Keeps after opening (days)**, the line on the label that says "ke
 - Using the open one up (− on a counted item, or a whole pack's worth of a weighed item that has a buy amount) clears the date, and **Opened** is offered again for the next pack. Eating part of it (1.5 → 1.4, or 100 g of a 400 g tub) keeps it.
 - The *Opened on* date can be corrected in the sheet, and both fields can be set from actions (`opened_on`, `days_after_opening`).
 
+## Frozen food
+
+Home-frozen food has no printed date, so items in the **Freezer** get two more fields in their sheet: **Frozen on** (today when you add something to the freezer) and **Keeps frozen (months)**. The row says how long it has been in, *Frozen 3 months ago*, in calm text. With a number of months, frozen on + those months becomes the date that counts, like a best-before: the row says *Use within 5 days* as it gets close and *Past its freezer time* in red after, and the item counts in the expiring and expired sensors. Without months it only tells its age.
+
+- It is one date per item, the oldest bag's. Topping up keeps it; running out and buying again clears it, and scanning the new pack in sets it to today.
+- Both fields can be set from actions (`frozen_on`, `freezer_months`), on any item.
+
+## Throwing away
+
+In the sheet of an expired or expiring item, **Threw it away** clears it out in one tap: a plain item goes to 0 and loses its dates. With batches, only the batches that are expired or expiring go, and the rest keep their dates. The shopping list follows its usual rules.
+
 ## Batches
 
 Two packs of mince frozen on different days, or yoghurts from two shops: one date per item hides the older one. Turn on **Batches** (**Settings → Devices & services → Stock Pulse → Configure**; it is off by default) and an item's sheet gets **Add a batch**. The item then lists its batches, each with a quantity and a best-before date, and the rest works as before:
@@ -129,7 +140,8 @@ Two packs of mince frozen on different days, or yoghurts from two shops: one dat
 
 The **barcode button** in the card's header opens a barcode scanner. Point the phone at the barcode on a pack:
 
-- **A pack you already have** (its barcode is on an item): scanning it means you bought it. The item's sheet opens with its quantity field turned into **Bought**, starting at one pack (its *Buy amount* if it has one, a 9-pack of rolls or a 400 g block, otherwise one step). Change it to what you bought (scan with 1 in stock, type 2, end up with 3) and give the new packs their best-before date. **Save** adds them; the new packs are sealed, so the old *Opened on* date is cleared, and the best-before date becomes the one you entered (empty if you left it empty). With batches, the purchase is a new batch row instead and the other batches keep their dates.
+- **A pack you already have** (its barcode is on an item): scanning it means you bought it. A short sheet asks only two things: **Bought**, starting at one pack (the barcode's own amount if it has one, else the item's *Buy amount*, a 9-pack of rolls or a 400 g block, else one step), and its **Best before** date. Change the amount to what you bought (one pack of bake rolls in the cupboard, two more bought: scan, type 2, **Add**, and you have 3). **Add** puts them in with their date as a batch of their own, so the packs you already had keep theirs; without a date they simply top up what you have (and if you had run out, the old date goes with the old packs). **Edit item** opens the full sheet instead.
+- **Packs of different sizes** (a 200 g and a 500 g can of the same beans): tick **Remember … for this barcode** when you add, and that barcode starts at its own amount next time. In the full sheet the barcodes field shows them as `3256222113555 = 200, 3564700005200 = 500`, and you can type them that way too.
 - **A new pack:** the add sheet opens with the name, a category and the brand and pack size (in *Notes*) from [Open Food Facts](https://world.openfoodfacts.org), or from Open Beauty Facts and Open Products Facts for toiletries and household things. Check it, add a date or a threshold, and save.
 - **Not in any database** (many local and own-brand products aren't): the add sheet opens empty. Give it a name and save. The barcode is kept either way, so the next scan of that pack is recognised straight away.
 
@@ -162,8 +174,8 @@ All take an optional `inventory` (needed only if you have several). `item` is a 
 
 | Action | Use |
 | --- | --- |
-| `stock_pulse.add_item` | Add an item; if one with that name (or that `barcode`) exists, its quantity is increased. `batches` sets several quantity and best-before pairs at once. |
-| `stock_pulse.update_item` | Change any field. `barcode` adds one barcode to the item; `barcodes` replaces the list; `batches` replaces its batches. |
+| `stock_pulse.add_item` | Add an item; if one with that name (or that `barcode`) exists, its quantity is increased (by `quantity`, else by the barcode's own amount from `barcode_amounts`, else by 1). `batches` sets several quantity and best-before pairs at once. |
+| `stock_pulse.update_item` | Change any field. `barcode` adds one barcode to the item; `barcodes` replaces the list; `barcode_amounts` (`{"3256222113555": 200}`) sets what one pack with each barcode adds, and a barcode given there joins the list; `batches` replaces its batches. |
 | `stock_pulse.adjust_quantity` | `amount: -1` when you finish one, `+6` when you unpack. Great on an NFC tag. A positive amount can carry the `expiry` of what you add (its own batch when the date is new). |
 | `stock_pulse.remove_item` | Delete an item. |
 | `stock_pulse.add_to_shopping_list` | Put an item on the list now. |
